@@ -33,12 +33,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-android.ps1 -A
 
 ## 产物（v1.7.6，NDK r25c）
 
-| ABI | API | `libjuice.so` | `libjuice-static.a` |
-| --- | --- | --- | --- |
-| arm64-v8a | 21 | 138,184 B | 1,193,538 B |
-| armeabi-v7a | 19 | 101,576 B | 730,770 B |
-| x86 | 19 | 134,820 B | 673,006 B |
-| x86_64 | 21 | 139,840 B | 1,097,826 B |
+| ABI | API | `libjuice.so` | `libjuice-static.a` | `libjuice_jni.so` |
+| --- | --- | --- | --- | --- |
+| arm64-v8a | 21 | 138,184 B | 1,193,538 B | 172,920 B |
+| armeabi-v7a | 19 | 101,576 B | 730,770 B | 125,480 B |
+| x86 | 19 | 134,820 B | 673,006 B | 163,348 B |
+| x86_64 | 21 | 139,840 B | 1,097,826 B | 172,448 B |
 
 产物目录结构：
 
@@ -48,6 +48,7 @@ dist/android/
   include/juice/juice.h
   <abi>/libjuice.so
   <abi>/libjuice-static.a
+  <abi>/libjuice_jni.so             # JNI 封装，见下
 ```
 
 `build-info.json` 里带每个 `.so` 的 SHA-256，方便接入时校验。
@@ -62,8 +63,52 @@ dist/android/
 - 未定义符号只有 libc/pthread/m/dl 的基础函数（socket、poll、pthread_*、getaddrinfo 等），
   没有 `recvmmsg`、`getrandom` 之类 API 21+ 才有的符号。
 
+## JNI 封装（`libjuice_jni.so`）
+
+`CMakeLists.txt` 里有 `JUICE_JNI` 选项（默认 OFF，不影响上游构建），
+`scripts/build-android.ps1` 会自动打开它并编出 `libjuice_jni.so`。
+Java 侧源码在 `java/org/libjuice/`，原生实现在 `jni/juice_jni.c`。
+
+最小用法：
+
+```java
+static { System.loadLibrary("juice_jni"); }
+
+JuiceConfig cfg = new JuiceConfig();          // 默认不配 STUN；公网打洞要自己设 stunServerHost/Port，需要中继再填 turnServers
+JuiceAgent agent = new JuiceAgent(cfg, new JuiceCallback() {
+    @Override public void onLocalCandidate(String candidate) { remote.addRemoteCandidate(candidate); }
+    @Override public void onGatheringDone() { remote.setRemoteGatheringDone(); }
+    @Override public void onStateChanged(int state) { /* 5 = JUICE_STATE_COMPLETED */ }
+    @Override public void onReceive(byte[] data) { /* 对端发来的数据报 */ }
+});
+agent.setRemoteDescription(remote.getLocalDescription());
+agent.gatherCandidates();
+// 连接完成后：
+agent.send(bytes);                 // 一次发送一个数据报，建议 ≤ 4000 字节
+agent.close();
+```
+
+- 回调在 libjuice 的工作线程上触发（默认 `CONCURRENCY_POLL`），Java 回调里不要做重活。
+- `getSelectedCandidates()` 返回 `String[2]`（本地、远端 SDP），`getSelectedAddresses()` 返回 `String[2]`（本地、远端 `ip:port`）。
+- `close()` 可重复调用，会等 libjuice 内部线程退出后才返回；关闭后再调其他方法抛 `IllegalStateException`。
+
+### 自测
+
+`scripts/build-android-test.ps1` 用 Android SDK 命令行工具（不依赖 Gradle）打一个回环自测 APK：
+同一个进程里起两个 `JuiceAgent`，交换 SDP、收集候选、建立连接，然后双向发数据校验。
+测试源码在 `android-test/`。
+
+已在模拟器上实测通过（Debug 包，CheckJNI 开启，无 JNI 警告）：
+
+| 模拟器 | Android | ABI | 结果 |
+| --- | --- | --- | --- |
+| poc21 | 5.0（API 21） | x86 | PASS：A→B 12 字节、B→A 1000 字节均一致 |
+| poc19 | 4.4（API 19） | x86 | PASS：同上 |
+
+注意：34.0.0 的 `d8` 处理 javac 21 生成的匿名内部类会内部崩溃，脚本里 `d8` 用的是 36.0.0。
+
 ## 还没做
 
-- JNI 封装（当前只有 C 动态库/静态库和头文件）。
-- 在 API 19 模拟器/真机上实际 `dlopen` 并跑通连接。
+- 在真机 / 跨设备上实测打洞（目前只测了同机回环）。
 - libjuice 只是 ICE 层；加密（DTLS）、可靠传输（SCTP/KCP）、身份认证要另外接。
+- 接入 ReBiliClient 还没开始。

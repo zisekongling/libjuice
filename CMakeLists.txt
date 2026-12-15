@@ -11,6 +11,7 @@ option(NO_TESTS "Disable tests build" OFF)
 option(WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
 option(FUZZER "Enable oss-fuzz fuzzing" OFF)
 option(CLANG_TIDY "Enable clang-tidy" OFF)
+option(JUICE_JNI "Build the Android JNI wrapper (libjuice_jni.so)" OFF)
 
 # Mitigations
 option(DISABLE_CONSENT_FRESHNESS "Disable RFC 7675 Consent Freshness" OFF)
@@ -263,4 +264,12 @@ if(FUZZER)
 
 	set_target_properties(stun-fuzzer PROPERTIES OUTPUT_NAME fuzzer)
 	target_link_libraries(stun-fuzzer juice-static ${LIB_FUZZING_ENGINE})
+endif()
+
+# Android JNI wrapper（默认关闭，不影响上游构建）
+if(JUICE_JNI)
+	add_library(juice-jni SHARED jni/juice_jni.c)
+	set_target_properties(juice-jni PROPERTIES OUTPUT_NAME "juice_jni")
+	target_compile_definitions(juice-jni PRIVATE JUICE_JNI_VERSION="${PROJECT_VERSION}")
+	target_link_libraries(juice-jni PRIVATE juice-static)
 endif()
