@@ -1,4 +1,8 @@
 build/
+build-android/
+dist/
+ndk-install.log
+build-android.log
 *.d
 *.o
 *.a

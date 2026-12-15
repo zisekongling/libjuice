@@ -44,6 +44,10 @@ Optionally, [Nettle](https://www.lysator.liu.se/~nisse/nettle/) can provide SHA1
 
 ## Building
 
+### Android (this fork)
+
+See [ANDROID.md](ANDROID.md) for cross-compiling Android artifacts down to API 19 with NDK r25c.
+
 ### Clone repository
 
 ```bash
