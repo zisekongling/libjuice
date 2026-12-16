@@ -107,8 +107,56 @@ agent.close();
 
 注意：34.0.0 的 `d8` 处理 javac 21 生成的匿名内部类会内部崩溃，脚本里 `d8` 用的是 36.0.0。
 
+### 跨设备打洞 / 稳定性测试 App（`juice-nat-test.apk`）
+
+同一个构建脚本打出的是可装机的测试 App（包名 `org.libjuice.test`，Activity 需要 API 21+）：
+
+```powershell
+.\scripts\build-android-test.ps1 -Abi arm64-v8a -OutDir build-android\test-app\arm64-v8a
+# 产物：build-android\test-app\arm64-v8a\juice-nat-test.apk
+```
+
+三种模式（界面里切换，也可用 `am start` 的 extra `mode=manual|signal|loop` 指定）：
+
+- `manual`：A 点「收集本地 SDP」→ 二维码 / 复制 → B 扫码或粘贴并「设置对方 SDP」；B 再把自己的 SDP 给 A。libjuice 是非 trickle，必须等 `gathering done` 之后再交换 SDP。
+- `signal`：填 HTTP 信令服务器地址和房间号，点「加入并开始」。两台设备进同一个房间自动配对（先到的是 peer 1，后到的是 peer 2），之后信令服务器只转发 SDP，不碰数据面。勾「自动重连」后失败会 800ms 重建 agent 并重新走信令，对端收到新 SDP 会重启会话。
+- `loop`：同进程回环自测（不需要对端）。
+
+信令服务器（Python 3 标准库，只走 TCP，UDP 被禁的 VPS 也能跑）：
+
+```bash
+python scripts/signal-server.py --port 8080 --apk build-android/test-app/arm64-v8a/juice-nat-test.apk
+# GET / 健康检查；GET /apk 直接下载 APK；POST /post 与 GET /poll 转发 SDP
+```
+
+两台手机都能访问到这个地址即可（公网 VPS，或同一 Wi-Fi 下的电脑 LAN IP）。进 App 后填 `http://<地址>:8080`、房间号，选 STUN（默认 `stun.cloudflare.com:3478`；纯局域网测试填 `none` 只留 host 候选），点「加入并开始」。连上（COMPLETED）后自动开始收发：默认每包 1000 字节、每秒 200 包（约 1.6 Mbps），可改。
+
+统计每秒刷新到界面并写入 CSV：`getExternalFilesDir("stats")/juice-MMdd-HHmmss.csv`（API 21 是 `/data/data/org.libjuice.test/files/`，API 30+ 是 `/sdcard/Android/data/org.libjuice.test/files/stats/`）。也可以 `adb logcat -s JuiceNatTest:I` 看 `STATS` / `FINAL` 行。字段含义：
+
+| 字段 | 含义 |
+| --- | --- |
+| `tx=a/b` | 成功 send 次数 / 尝试 send 次数 |
+| `err` | `send()` 返回 -1 的次数 |
+| `rx` / `uniq` | 收到的数据报 / 去重后的数据 seq 数 |
+| `dup` / `ooo` / `bad` / `stale` | 重复 / 乱序 / 格式错 / 旧会话包 |
+| `maxSeq` / `missing` | 最大已见 seq / 缺口数及百分比（只统计收到的范围） |
+| `rtt=cur/min/max` | PING/PONG 往返时延（ms） |
+| `sess` / `fail` / `reconn` / `reconnMs` | 完成次数 / 失败次数 / 重连成功次数 / 重连耗时（当前/最大） |
+
+本机模拟器实测（2026-12-16，Debug 包）：
+
+| 设备 | Android | ABI | 场景 | 结果 |
+| --- | --- | --- | --- | --- |
+| emulator-5554 | 14（API 34） | x86_64 | 同机双实例 + 信令（无 STUN） | 双方 COMPLETED；p1 tx 7568 = p2 rx 7568；p2 tx 7884、p1 退出前 rx 7556；missing 0%；RTT 1ms；sess=1 |
+| poc21 | 5.0（API 21） | x86 | 同机双实例 + 信令（无 STUN） | 双方 COMPLETED；p1 tx 4494 = p2 rx 4494；p2 tx 4914、p1 rx 4483；missing 0%；RTT 0–1ms；sess=1 |
+| poc21 | 5.0（API 21） | x86 | loop 回环 | PASS |
+
+以上只验证了同一台模拟器内的两个实例经 host 候选互通，**不是跨 NAT 验证**。模拟器踩坑：API 34 镜像开机后可能只有 `lo`，需 `adb root; cmd wifi connect-network AndroidWifi open`（或 `svc wifi enable` 后手动连）才有 `wlan0`；模拟器访问宿主机 `10.0.2.2` 不通时用 `adb reverse tcp:8080 tcp:8080` 并填 `http://127.0.0.1:8080`；同一设备起两个实例要 `am start -f 0x18000000`。
+
+真机跨 NAT 测试还缺：两台手机（各装对应 ABI 的 APK）+ 一个跑 `signal-server.py` 的可达地址。对称 NAT 需要 TURN，而目前只有走 TCP 的 VPS 信令，跑不了 TURN。
+
 ## 还没做
 
-- 在真机 / 跨设备上实测打洞（目前只测了同机回环）。
+- 在真机 / 跨设备上实测打洞（目前只测了同机回环和同机双实例）。
 - libjuice 只是 ICE 层；加密（DTLS）、可靠传输（SCTP/KCP）、身份认证要另外接。
 - 接入 ReBiliClient 还没开始。

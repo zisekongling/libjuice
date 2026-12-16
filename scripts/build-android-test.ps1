@@ -1,12 +1,14 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    用 Android SDK 命令行工具（不依赖 Gradle）打一个 JNI 回环自测 APK。
+    用 Android SDK 命令行工具（不依赖 Gradle）打一个 NAT 打洞 / 稳定性测试 APK
+    （内含 JNI 回环自测入口）。
 
 .DESCRIPTION
     依赖：JDK（javac/keytool）、Android SDK 的 build-tools 34.0.0 与 platforms/android-33，
-    以及已经用 scripts\build-android.ps1 构建好的 dist\android\<abi>\libjuice_jni.so。
-    产物：build-android\test-app\juice-jni-test.apk
+    android-test\libs\zxing-core-3.3.3.jar（二维码），以及已经用 scripts\build-android.ps1
+    构建好的 dist\android\<abi>\libjuice_jni.so。
+    产物：build-android\test-app\juice-nat-test.apk
 
 .PARAMETER Abi
     要打进 APK 的 ABI，默认 x86（给 x86 模拟器用）。
@@ -50,22 +52,26 @@ $dexDir = Join-Path $work 'dex'
 Remove-Item -Recurse -Force $classes, $dexDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $classes, $dexDir | Out-Null
 if (-not $OutDir) { $OutDir = $work }
+New-Item -ItemType Directory -Force $OutDir | Out-Null
 
 # ---- 编译 Java：封装源码 + 测试 Activity ----
 $sources = @()
 $sources += (Get-ChildItem (Join-Path $root 'java\org\libjuice') -Filter *.java | ForEach-Object FullName)
 $sources += (Get-ChildItem (Join-Path $root 'android-test\src') -Recurse -Filter *.java | ForEach-Object FullName)
 
-& $javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath $androidJar -d $classes @sources
+$zxing = Join-Path $root 'android-test\libs\zxing-core-3.3.3.jar'
+if (-not (Test-Path $zxing)) { throw "缺少 $zxing" }
+
+& $javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$androidJar;$zxing" -d $classes @sources
 if ($LASTEXITCODE -ne 0) { throw 'javac 编译失败' }
 
 # ---- d8 转 dex ----
 $classFiles = Get-ChildItem $classes -Recurse -Filter *.class | ForEach-Object FullName
-& (Join-Path $btD8 'd8.bat') --min-api 19 --lib $androidJar --output $dexDir @classFiles
+& (Join-Path $btD8 'd8.bat') --min-api 19 --lib $androidJar --output $dexDir @classFiles $zxing
 if ($LASTEXITCODE -ne 0) { throw 'd8 失败' }
 
 # ---- aapt2 生成资源/清单 ----
-$apk = Join-Path $work 'juice-jni-test-unsigned.apk'
+$apk = Join-Path $work 'juice-nat-test-unsigned.apk'
 Remove-Item -Force $apk -ErrorAction SilentlyContinue
 & (Join-Path $bt 'aapt2.exe') link -o $apk -I $androidJar --manifest (Join-Path $root 'android-test\AndroidManifest.xml') --min-sdk-version 19 --target-sdk-version 33
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link 失败' }
@@ -85,7 +91,7 @@ try {
 }
 
 # ---- 对齐 + 签名 ----
-$aligned = Join-Path $work 'juice-jni-test-aligned.apk'
+$aligned = Join-Path $work 'juice-nat-test-aligned.apk'
 & (Join-Path $bt 'zipalign.exe') -f 4 $apk $aligned
 if ($LASTEXITCODE -ne 0) { throw 'zipalign 失败' }
 
@@ -99,7 +105,7 @@ if (-not (Test-Path $ks)) {
     $ErrorActionPreference = $prevEap
     if ($keytoolExit -ne 0 -or -not (Test-Path $ks)) { throw 'keytool 生成调试签名失败' }
 }
-$signed = Join-Path $OutDir 'juice-jni-test.apk'
+$signed = Join-Path $OutDir 'juice-nat-test.apk'
 Remove-Item -Force $signed -ErrorAction SilentlyContinue
 & (Join-Path $bt 'apksigner.bat') sign --ks $ks --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out $signed $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner 失败' }

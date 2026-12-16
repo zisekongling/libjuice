@@ -10,3 +10,4 @@ build-android.log
 compile_commands.json
 tests
 
+.secrets/
